@@ -56,4 +56,8 @@ rel $MGGF father-of $MGF
 $R log --query "Лебедев Андрей Кузьмич" --source obd-memorial.ru --date 2026-01-10 --status found --persons $MGGF --artifacts $A3 >/dev/null
 $R log --query "Ветров Иван" --source pamyat-naroda.ru --date 2026-01-10 --status blocked-captcha --blocker "капча — человек" >/dev/null
 
+
+# все формы имени для запросов (ничего не пишет в дело)
+$R variants Егор --surname Ветров >/dev/null
+
 $R check
