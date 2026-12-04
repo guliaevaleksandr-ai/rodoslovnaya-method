@@ -19,6 +19,8 @@
                                       телефоны, почты, ключи
   rod.py variants ИМЯ [--surname Ф]   все формы имени, которые путали писари и церковь
                                       (Григорий/Георгий/Егор/Юрий…), готовые строки запросов
+  rod.py lint REPORT.md               проверить текст итога: проценты вместо статуса, «нет» без охвата,
+                                      возраст как доказательство, запись без адреса (образец — templates/report.md)
 
 Только стандартная библиотека Python 3.
 """
@@ -571,6 +573,93 @@ def cmd_variants(a):
         print(f"# {a.name}: вариантов в словаре нет — проверьте ошибки писаря вручную", file=sys.stderr)
 
 
+# ---------- lint: текст итога ----------
+LINT_STATUSES = ("документ", "одна цепочка", "гипотеза", "не установлено")
+LINT_BAN = [  # (регулярка, что не так) — блокирует
+    (r"не сохранил(?:ось|ись|ся|ась)", "утрату доказывает опись архива, а не пустой поиск"),
+    (r"не оцифрован", "пустая выдача не доказывает, что дело не оцифровано"),
+    (r"бесперспективн|исчерпан|искать негде|нечего искать|ничего не даст", "оценка вместо описания того, что просмотрено"),
+    (r"можно исключить", "тёзку или версию исключает только документ"),
+    (r"не относя(?:тся|щ)|отношения не име", "это вывод о границах — нужен документ; иначе пишите «не просматривал»"),
+    (r"возраст\w* (?:подходит|совпадает)|подходит по возрасту", "совместимость по возрасту — не родство"),
+]
+LINT_WARN = [
+    (r"доказано|доказывает|несомненно|очевидно, что|почти наверняка", "за этим словом должен стоять документ"),
+    (r"(?<!\w)нет(?!\w)|\bне было\b|\bединственн|\bникогда\b|\bни одного\b", "перечитайте: это про мир или про просмотренное?"),
+]
+LINT_NEG = re.compile(r"не найден|не обнаруж|не значится|не встреча|не упомян|записи нет|записей нет|нет записей|ничего нет")
+LINT_ADDR = re.compile(r"\d+\s*/\s*\d+\s*/\s*\d+|\bд(?:ел[ао]?)?\.?\s*№?\s*\d+|https?://|\.(?:pdf|djvu|jpe?g|png)\b"
+                       r"|\b(?:стр|с|л|ск|кадр)\.?\s*№?\s*\d+", re.I)
+LINT_SECTIONS = ("ответ", "что прочитано глазами", "где искал и не нашёл", "расхождения")
+
+
+def lint_report(text):
+    """→ (ошибки, замечания): списки (номер строки, текст). Ничего не пишет."""
+    err, warn, sec, seen = [], [], "", set()
+    lines = text.splitlines()
+    for n, raw in enumerate(lines, 1):
+        line = raw.strip()
+        if line.startswith("#"):
+            sec = line.lstrip("# ").lower().replace("ё", "е")
+            seen |= {s for s in LINT_SECTIONS if s.replace("ё", "е") in sec}
+            continue
+        low = re.sub(r"https?://\S+", "http://", line.lower())   # %D0 в ссылке — не проценты
+        if not low:
+            continue
+        for m in re.finditer(r"\d+\s*%", low):
+            err.append((n, f"«{m.group(0)}» — вместо процентов статус: " + " · ".join(LINT_STATUSES)))
+        for rx, why in LINT_BAN:
+            m = re.search(rx, low)
+            if m:
+                err.append((n, f"«{m.group(0)}» — {why}"))
+        if sec.startswith("ответ") and re.search(r"возрастн\w+ (?:противоречи|совместим)", low):
+            err.append((n, "возрастная совместимость — в рабочие примечания, не в ответ"))
+        if LINT_NEG.search(low):
+            if not LINT_ADDR.search(line):
+                err.append((n, "«не найдено» без охвата: назовите дела или страницы, годы и фильтры"))
+            elif not re.search(r"\b1[5-9]\d\d|\b20\d\d", line):
+                warn.append((n, "«не найдено» без годов"))
+        else:
+            for rx, why in LINT_WARN:
+                m = re.search(rx, low)
+                if m:
+                    warn.append((n, f"«{m.group(0)}» — {why}"))
+        if "📄" in line:
+            block = line                      # адрес может стоять строками ниже — до следующей 📄 или заголовка
+            for nxt in lines[n:]:
+                if "📄" in nxt or nxt.lstrip().startswith("#"):
+                    break
+                block += "\n" + nxt
+            blow = block.lower()
+            if not LINT_ADDR.search(block):
+                err.append((n, "📄 без адреса: архив, фонд/опись/дело, кадр, лист"))
+            elif not re.search(r"https?://|локальн", blow):
+                warn.append((n, "📄 без ссылки на кадр; если скан лежит у вас — напишите «локальный файл: путь»"))
+            if not re.search(r"\bл\.|\bлист|фолиац|\bстр\.", blow):
+                warn.append((n, "📄 без номера листа; не читается — так и напишите"))
+    for s in LINT_SECTIONS:
+        if s not in seen:
+            err.append((0, f"нет раздела «{s}» (пустой тоже нужен: видно, что проверяли)"))
+    if not any(s in text.lower() for s in LINT_STATUSES):
+        err.append((0, "нет статуса вывода: " + " · ".join(LINT_STATUSES)))
+    if "📄" not in text:
+        warn.append((0, "нет записи 📄 — вопрос не закрыт, это промежуточный итог"))
+    return err, warn
+
+
+def cmd_lint(a):
+    try:
+        text = open(a.report, encoding="utf-8").read()
+    except (OSError, UnicodeDecodeError) as e:
+        sys.exit(f"lint: не читается {a.report}: {e}")
+    err, warn = lint_report(text)
+    for mark, items in (("ОШИБКА", err), ("глазами", warn)):
+        for n, msg in items:
+            print(f"{mark} {a.report}{':' + str(n) if n else ''}: {msg}")
+    print(f"lint: ошибок {len(err)}, перечитать глазами {len(warn)}")
+    sys.exit(1 if err else 0)
+
+
 def main():
     ap = argparse.ArgumentParser(prog="rod.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dir", default=".", help="папка дела (по умолчанию текущая)")
@@ -605,6 +694,9 @@ def main():
 
     p = sp.add_parser("variants"); p.set_defaults(fn=cmd_variants)
     p.add_argument("name"); p.add_argument("--surname", help="добавить фамилию — получатся строки запросов")
+
+    p = sp.add_parser("lint"); p.set_defaults(fn=cmd_lint)
+    p.add_argument("report", help="итог по вопросу, markdown")
 
     a = ap.parse_args()
     a.fn(a)

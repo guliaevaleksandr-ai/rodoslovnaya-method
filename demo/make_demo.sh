@@ -60,4 +60,11 @@ $R log --query "Ветров Иван" --source pamyat-naroda.ru --date 2026-01-
 # все формы имени для запросов (ничего не пишет в дело)
 $R variants Егор --surname Ветров >/dev/null
 
+# текст итога: образец проходит, плохой итог — нет (ничего не пишет в дело)
+$R lint ../templates/report.md
+BAD=$(mktemp)
+echo "Ветров — отец на 85 %, возраст подходит. В архиве записи не найдены." > "$BAD"
+if $R lint "$BAD" >/dev/null; then rm -f "$BAD"; echo "lint пропустил плохой итог"; exit 1; fi
+rm -f "$BAD"
+
 $R check
